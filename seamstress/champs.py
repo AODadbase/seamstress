@@ -102,7 +102,12 @@ def flash_slot(obj) -> int:
     return 0
 
 
+VARIANT_MIN_ID = 10000            # 正式英雄 id 都在这以下；客户端表里 6 万多的是同一英雄的模式变体（如怀旧服 Jade_Alistar = 60012）
+
+
 def _clean(rows) -> list[dict]:
+    """正式英雄（id 1..9999）。模式变体不进目录，也不生成英雄成就；用变体打的局不算到任何英雄上
+    （George 2026-12-19：「这个模式很拉跨没人玩你就不算进去就行」）。"""
     out, seen = [], set()
     for c in rows or []:
         if not isinstance(c, dict):
@@ -111,7 +116,7 @@ def _clean(rows) -> list[dict]:
             cid = int(c.get("id", -1))
         except (TypeError, ValueError):
             continue
-        if cid <= 0 or cid in seen:
+        if cid <= 0 or cid >= VARIANT_MIN_ID or cid in seen:
             continue
         seen.add(cid)
         roles = [str(r).lower() for r in (c.get("roles") or []) if str(r).lower() in TAGS]
