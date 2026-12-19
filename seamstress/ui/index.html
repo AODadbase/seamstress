@@ -275,6 +275,10 @@ main{flex:1;display:flex;min-height:0}
 .group h2 svg{width:60px;height:14px;flex:none}
 .group h2::after{content:"";flex:1;height:1px;background:linear-gradient(90deg,var(--g),transparent)}
 .cards{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:14px}
+/* PR B2（PM 12-19 定方案一）：列数只看网格自身宽度，最多 4 列。最小列宽 = max(250px, 网格宽的四分之一减去 3 道 14px 间距)：
+   网格窄时和原来一样按 250px 排（1 → 2 → 3 → 4），够宽时第 5 列永远放不下。没有断点、没有容器查询、没有 JS，列数是宽度的单调函数，
+   连续拖窗口不会在 1600–1700 之间 4 → 5 → 4 地跳（max() / calc() 百分比：Chromium 79+ / Safari 11.1+，WebView2 与 WKWebView 都在基线内） */
+#groups .cards{grid-template-columns:repeat(auto-fill,minmax(max(250px,calc((100% - 3 * 14px) / 4)),1fr))}
 
 .card{--c:var(--gold);position:relative;padding:16px 16px 14px;border-radius:14px;overflow:hidden;
   background:linear-gradient(150deg,color-mix(in srgb,var(--c) 14%,var(--panel2)),var(--panel) 70%);
@@ -763,6 +767,7 @@ html[data-motion=lite] .rail.playing .rail-idle{transition:opacity var(--d-exit-
 .scard .fr{padding:14px 0;border-bottom:1px solid rgba(255,255,255,.06);gap:18px}
 .scard .fr:last-child{border-bottom:0}
 .scard .fr.col{flex-direction:column;align-items:stretch;gap:10px}
+.scard .fr.goto{outline:2px solid var(--gwen-hi);outline-offset:4px;border-radius:var(--r-sm)}   /* 从别处「指路」过来的那一行（music.js volGoSettings）：静态描边，三档动效一样 */
 .fr .lb{flex:1;min-width:0}
 .fr .lb b{display:block;font-size:var(--fs-lg);font-weight:var(--fw-medium);color:#E9EEFF}
 .fr .lb small{display:block;font-size:var(--fs-sm);color:var(--muted);margin-top:4px;line-height:1.55;overflow-wrap:anywhere}
@@ -2507,7 +2512,11 @@ function renderSettings() {
   const row = (label, ctl, desc) => {
     if (!box) card();
     const r = el('div', 'fr'); const l = el('div', 'lb'); l.append(el('b', null, label)); if (desc) l.append(el('small', null, desc));
-    r.append(l); if (ctl) r.append(ctl); box.append(r); return r;
+    r.append(l); if (ctl) r.append(ctl); box.append(r);
+    // PR B2 CHECK-1（QA L2）：滑条没有 <label for>，旁边的行标题不会自动关联 → 读屏只读「滑块 80」。用行标题（同一个文案键）做可访问名称
+    const rg = ctl && ctl.querySelector && ctl.querySelector('input[type=range]');
+    if (rg && !rg.hasAttribute('aria-label')) rg.setAttribute('aria-label', label);
+    return r;
   };
   const num = (k, unit) => { const w = el('div', 'numg'); const i = el('input'); i.type = 'number'; i.min = 0; i.value = Math.round(g[k] || 0);
                              i.onchange = () => g[k] = Math.max(0, +i.value || 0); w.append(i, el('span', null, unit)); return w; };

@@ -417,6 +417,13 @@ function buildVol() {
   const fl = h('i', 'ms-vfl'), thw = h('i', 'ms-vthw'), th = h('i', 'ms-vth'), tip = h('span', 'ms-vtip');
   // 外接播放器时的说明：看得见的一行字（≥ 1100 在音量行下面；< 1100 在喇叭的弹层里），喇叭和轨道都用 aria-describedby 指过来
   const note = h('span', 'ms-vnote'); note.id = 'ms-vnote'; note.hidden = true;
+  // review nit 9（PR B2）：外接播放器时，本地音效（audio.py _play_sfx）仍按「本地音乐音量」放，而播放条滑条已禁用 →
+  // 说明后面加一句可点的指路，打开 设置 › 声音 并把焦点放到那条滑条上（路径名用 settings / sec_sound 两个现成的键拼，和设置页永远一致）
+  // 读屏（CHECK-1 / QA L3）：喇叭和轨道的 aria-describedby 只指向说明句（.ms-vnote-t），不把指路按钮的文字并进去；按钮自己在 Tab 顺序里，
+  // aria-label = 看得见的文字 + 「按下打开设置」（看得见的是陈述句，只读它听不出点了会跳转；名称以可见文字开头，语音控制照样点得到）
+  const noteT = h('span', 'ms-vnote-t'), link = h('button', 'ms-vlink'); link.type = 'button'; noteT.id = 'ms-vnote-t';
+  link.addEventListener('click', () => volGoSettings());
+  note.append(noteT, link);
   thw.append(th, tip); trk.append(h('i', 'ms-vln'), fl, thw); pop.append(trk, note);
   const pct = h('span', 'ms-vpct');
   root.append(mute, pop, pct);
@@ -437,11 +444,60 @@ function buildVol() {
   };
   // 收起弹层：焦点若在轨道上（轨道随弹层 visibility:hidden，浏览器会把焦点丢回 <body>）→ 交给喇叭（看得见、同一个控件组）
   const popClose = () => { root.classList.add('vclosed'); if (document.activeElement === trk) mute.focus({preventScroll: true}); };
-  root._popClose = popClose;
   trk.addEventListener('pointerup', up); trk.addEventListener('pointercancel', up); trk.addEventListener('lostpointercapture', up);
-  // QA M4：鼠标点 / 拖过之后移开：焦点还在轨道上（:focus-within），弹层不该一直挂着
-  root.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse' && !V.drag && NARROW.matches && root.contains(document.activeElement)) popClose(); });
-  root.addEventListener('pointerenter', () => root.classList.remove('vclosed'));
+  // 指针意图（B1 已知限制，PR B2 修）：桥只有喇叭那一列和弹层正下方（不能挡「本局」/ 管理场景），所以从喇叭沿很浅的斜线去弹层最左端，
+  // 指针会先离开 .ms-vol。原来只有 full 档靠 visibility 晚 --d-fast 收起撑过去，off / lite 立刻收起。
+  // 现在：离开时如果弹层开着，记下离开点 = 三角区顶点；之后每次移动只要还落在「离开点 + 弹层矩形」的凸包里（= 正朝弹层走），
+  // 而且每一步都朝着弹层走，就挂 .vhold 让弹层保持打开；走出凸包、往回 / 横着走、停住（或原地晃）超过 --d-slow、总共超过 --d-hold、或在别处按下 → 收起。三档动效同一套（不靠过渡时长）。
+  // 不加任何 DOM / 热区：「本局」和管理场景的点击照常落到按钮上（按下即结束 hold）。
+  const H = {on: false, ax: 0, ay: 0, px: 0, py: 0, t: 0, cap: 0};
+  const inHull = (x, y, ax, ay) => {                           // 顶点 (ax, ay) + 矩形四条边各成一个三角形，并集 = 凸包（顶点在矩形外）
+    const r = pop.getBoundingClientRect(), pad = 4;            // 4px 容差：手抖 / 亚像素
+    const c = [[r.left - pad, r.top - pad], [r.right + pad, r.top - pad], [r.right + pad, r.bottom + pad], [r.left - pad, r.bottom + pad]];
+    if (x >= c[0][0] && x <= c[1][0] && y >= c[0][1] && y <= c[2][1]) return true;
+    const s = (p, q, qx, qy) => (q[0] - p[0]) * (qy - p[1]) - (q[1] - p[1]) * (qx - p[0]);
+    const A = [ax, ay];
+    for (let i = 0; i < 4; i++) {
+      const B = c[i], C = c[(i + 1) % 4], d1 = s(A, B, x, y), d2 = s(B, C, x, y), d3 = s(C, A, x, y);
+      if (!((d1 < 0 || d2 < 0 || d3 < 0) && (d1 > 0 || d2 > 0 || d3 > 0))) return true;
+    }
+    return false;
+  };
+  const holdEnd = close => {
+    if (!H.on) return;
+    H.on = false; clearTimeout(H.t); clearTimeout(H.cap);
+    document.removeEventListener('pointermove', holdMove, true); document.removeEventListener('pointerdown', holdDown, true);
+    root.classList.remove('vhold');
+    if (close && root.contains(document.activeElement)) popClose();     // 焦点还在里面（点过 / 拖过）：和直接移开一样收起
+  };
+  const holdArm = () => { clearTimeout(H.t); H.t = setTimeout(() => holdEnd(true), D.slow); };   // 停住不走 = 不是要去弹层
+  // 方向（CHECK-1，review 建议 2）：光在离开点的凸包里还不够，每一步还要落在「上一个位置 + 弹层矩形」的凸包里（= 这一步朝着弹层走）。
+  // 往回走、横着出了这一步的锥形 → 立刻收起；< 3px 的抖动不算一步（不收、也不续时）→ 原地来回晃最多 --d-slow 就收。
+  // 再加一个总时长上限 --d-hold：正常从喇叭走到弹层远用不了这么久，怎么晃都不会一直开着。
+  const holdMove = e => {
+    if (e.pointerType !== 'mouse') return;
+    const x = e.clientX, y = e.clientY;
+    if ((x - H.px) ** 2 + (y - H.py) ** 2 < 9) return;
+    if (!inHull(x, y, H.ax, H.ay) || !inHull(x, y, H.px, H.py)) { holdEnd(true); return; }
+    H.px = x; H.py = y; holdArm();
+  };
+  const holdDown = e => { if (!root.contains(e.target)) holdEnd(true); };
+  root._holdOn = () => H.on;
+  root._popClose = () => { holdEnd(false); popClose(); };     // Esc
+  root.addEventListener('pointerleave', e => {
+    if (e.pointerType !== 'mouse' || V.drag || !NARROW.matches) return;
+    // 离开前弹层一定是开着的（悬停 = 打开），除非被 Esc / 移开收起过（.vclosed）。此刻 :hover 已经失效，不能再读计算样式
+    if (!root.classList.contains('vclosed') && el && el.root.classList.contains('on')) {
+      H.on = true; H.ax = H.px = e.clientX; H.ay = H.py = e.clientY; root.classList.add('vhold');
+      clearTimeout(H.cap); H.cap = setTimeout(() => holdEnd(true), D.hold);
+      document.addEventListener('pointermove', holdMove, true); document.addEventListener('pointerdown', holdDown, true);
+      holdArm();
+      return;
+    }
+    // QA M4：鼠标点 / 拖过之后移开：焦点还在轨道上（:focus-within），弹层不该一直挂着
+    if (root.contains(document.activeElement)) popClose();
+  });
+  root.addEventListener('pointerenter', () => { holdEnd(false); root.classList.remove('vclosed'); });
   root.addEventListener('focusin', e => { if (!root.contains(e.relatedTarget)) root.classList.remove('vclosed'); });
   root.addEventListener('wheel', e => {
     if (volDis() || !e.deltaY) return;
@@ -456,7 +512,7 @@ function buildVol() {
     e.preventDefault(); root.classList.remove('vclosed'); volSet(v, 'key');
   });
   mute.addEventListener('click', () => volMute());
-  return {root, mute, pop, trk, fl, thw, th, tip, pct, note};
+  return {root, mute, pop, trk, fl, thw, th, tip, pct, note, noteT, link};
 }
 V.cur = () => (V.muted ? 0 : V.v);
 const q5 = v => Math.round(Math.max(0, Math.min(1, v)) * 100) / 100;    // 百分之一精度（设置页滑条也是整百分比）
@@ -535,8 +591,10 @@ function volRender() {                           // 每次 state：同步 SET �
   if (dis && document.activeElement === e.trk) e.mute.focus({preventScroll: true});
   e.trk.setAttribute('aria-label', tr('vol_label')); e.trk.setAttribute('aria-disabled', String(dis));
   e.mute.setAttribute('aria-disabled', String(dis));
-  setT(e.note, tr('vol_ext')); e.note.hidden = !dis;
-  for (const n of [e.trk, e.mute]) { if (dis) n.setAttribute('aria-describedby', e.note.id); else n.removeAttribute('aria-describedby'); }
+  const path = tr('settings') + ' › ' + tr('sec_sound');
+  const sfx = tr('vol_ext_sfx', {p: path});
+  setT(e.noteT, tr('vol_ext')); setT(e.link, sfx); e.link.setAttribute('aria-label', tr('vol_ext_sfx_go', {s: sfx})); e.note.hidden = !dis;
+  for (const n of [e.trk, e.mute]) { if (dis) n.setAttribute('aria-describedby', e.noteT.id); else n.removeAttribute('aria-describedby'); }
   e.root.title = '';
   volPaint();
 }
@@ -551,11 +609,27 @@ function volPaint() {
   const ml = tr('vol_mute');
   e.mute.setAttribute('aria-label', ml); e.mute.title = ml; e.mute.setAttribute('aria-pressed', String(V.muted));
 }
+// 指路：打开 设置 › 声音，焦点放到「本地音乐音量」滑条上，那一行挂 .goto 标一下（静态描边，三档动效一样；离开滑条或 --d-toast 后去掉）
+// 跳转失败（openSettings 抛错 / 没找到滑条）：焦点不能掉在 <body>（弹层收起时它随 visibility 一起没了）→ 交回喇叭（同一控件组，看得见）
+async function volGoSettings() {
+  const back = () => { const a = document.activeElement; if (el && (!a || a === document.body || !a.isConnected || !a.getClientRects().length || getComputedStyle(a).visibility !== 'visible')) el.vol.mute.focus({preventScroll: true}); };
+  if (typeof W.openSettings !== 'function') { back(); return; }
+  const r0 = el && el.vol.root; if (r0 && r0._popClose && NARROW.matches) r0._popClose();
+  try { await W.openSettings('sound'); } catch (err) { console.error(err); }
+  const w = document.getElementById('set-music-vol'), inp = w && w.querySelector('input'), row = w && w.closest('.fr');
+  if (!inp || !inp.getClientRects().length) { back(); return; }
+  if (row) row.scrollIntoView({block: 'nearest'});
+  inp.focus({preventScroll: true});
+  if (!row) return;
+  row.classList.add('goto');
+  const off = () => { row.classList.remove('goto'); clearTimeout(tm); inp.removeEventListener('blur', off); };
+  const tm = setTimeout(off, D.toast); inp.addEventListener('blur', off);
+}
 // < 1100 的音量弹层：打开着 = 喇叭被悬停 / 聚焦 / 正在拖，且没被 Esc / 移开收起
 function volPopOpen() {
   if (!el || !NARROW.matches || !el.root.classList.contains('on')) return false;
   const r = el.vol.root;
-  return !r.classList.contains('vclosed') && (r.matches(':hover') || r.matches(':focus-within') || r.classList.contains('drag'));
+  return !r.classList.contains('vclosed') && (r.matches(':hover') || r.matches(':focus-within') || r.classList.contains('drag') || r.classList.contains('vhold'));
 }
 // Esc（QA M4 / review nit 6，WCAG 1.4.13）：先关「本局」弹层，再关音量弹层；有模态框盖在上面时不拦（Esc 归模态框）
 document.addEventListener('keydown', e => {
@@ -650,7 +724,7 @@ function onState(s) {
   S.seen = true;
 }
 // 卡片重画之后（loadMoments）：光斑位置补一次
-function onCards() { S.glow = NaN; if (S.playing) paintProgress(true); else render(); }
+function onCards() { S.glow = NaN; if (S.playing) paintProgress(true); else render(); ambWatch(); }
 // index.html 唯一的 rAF：full + 放歌时每帧调；停下 / 暂停 / 换档时 once = true 调一次（补画静态）。不另开时钟。
 function tick(now, a) {
   if (!S.playing || !el) return;
@@ -661,6 +735,109 @@ function tick(now, a) {
     WV.stillKey = ''; waveDraw(WV.last);
   } else waveStill(true);
 }
+
+// ---------- PR B2：场景卡光斑的环境漂移（George 12-19：卡片原样，光点要动） ----------
+// 分镜：有人在看卡片（指针在卡片区移动、滚轮、焦点在卡片区里按键）→ 视口里每张未在播、未停用的卡，右上角光斑（.glow）沿一条很慢的李萨如曲线漂移：
+//   横向 ≤ 2 × AMB_X（14px）、纵向 ≤ 2 × AMB_Y（8px，相对 CSS 原位），周期 4 × / 5 × --d-breath（9.6s / 12s，两轴不同步 → 不像在"转圈"）；每张卡相位错开（黄金角），不会齐步走。
+//   起步 / 收住各用 --d-hero 把速度从 0 推到 1、再从 1 收到 0：最后一次输入后 --idle-after（3s）整好停稳，空闲时零循环（SKILL §3.5、F.3）。
+// 只写光斑自己的 CSS `translate`（单独的变换属性，和悬停 / 正在播放写的 transform 相加；任何 transition 都没列它 → 每帧写不会重起过渡）。
+// 档位（SKILL §7）：只有 full 漂；lite 和 off 一样静止在原位（lite 只许 opacity / 颜色，位移不算），切到 lite / off 时清掉已写的位置。
+// 不跳（CHECK-1 M1–M3）：位置不按全局时钟算绝对值，而是每张卡自己记账（按卡 id 存在 AMB.st，loadMoments 换了 DOM 也接得上）：
+//   t  = 这张卡自己的漂移时间，只在它参与时走 → 滚出视口 / 被盖住时停在原处，回来从原处接着走；
+//   ph = 相位，第一次见到时定，之后不变（重画不重新编号）；
+//   u  = 速度权重，每次重新参与从 0 用 --d-hero 缓到 1（速度也不突变）；
+//   w  = 振幅权重：开始播放 / 被停用时用 --d-hero 缓回 0（残留偏移平滑回原位，然后 t 归零）；再参与时从原位起步。
+// 什么时候不跑：非 full；视口里没有卡（IntersectionObserver，滚出视口 / 被 #screens 裁掉都算）；不在配乐页、切屏转场 / 拖动中（NAV.busy、.nav-drag：
+// 同一时刻只有一个主角，SKILL §3.3）、成就页 / 模态盖着（卡的祖先 inert，冻结不写）；窗口隐藏（共享时钟本身不排 rAF）；空闲（回位中的卡回完为止，≤ --d-hero）。
+// 页面载入、换场景不算"在看"：卡片入场 / 接棒动画才是那一刻的主角。跑的时候挂在共享时钟上（MO.run），停的时候退订，不常驻 rAF；帧回调抛错也会退订干净、下次输入重新订阅。
+const AMB = {seen: new Set(), last: -1e9, up: 0, sub: null, io: null, mo: null, wrote: 0, st: new Map(), n: 0};
+const AMB_X = 7, AMB_Y = 4, AMB_PHI = 2.39996;                                   // 振幅（px）；黄金角（弧度）
+const ambStage = () => (!W.NAV || (NAV.page === 'music' && !(NAV.busy && NAV.busy()))) && !(W.SW && SW.isOpen && SW.isOpen()) && !document.querySelector('#screens.nav-drag');
+const ambOk = () => lvl() === 'full' && !document.hidden && AMB.seen.size > 0 && ambStage();
+const ambS = c => { let s = AMB.st.get(c.id); if (!s) AMB.st.set(c.id, s = {t: 0, ph: ++AMB.n * AMB_PHI, u: 0, w: 1}); return s; };
+const ambOut = c => c.classList.contains('active') || c.classList.contains('off');    // 正在播 / 停用：光斑归进度和 --beat 管，漂移回原位让开
+const smooth = k => k * k * (3 - 2 * k);
+function ambPut(c, s) {                  // 位置 = 振幅权重 × 李萨如（t = 0 时正好在原位）
+  const g = c._glow || (c._glow = c.querySelector('.glow'));
+  if (!g) return;
+  const B = D.breath, k = smooth(s.w);
+  const x = (Math.sin(2 * Math.PI * s.t / (4 * B) + s.ph) - Math.sin(s.ph)) * AMB_X * k, y = (Math.sin(2 * Math.PI * s.t / (5 * B) + s.ph * 1.7) - Math.sin(s.ph * 1.7)) * AMB_Y * k;
+  if (Math.abs(x) < .005 && Math.abs(y) < .005) g.style.removeProperty('translate');
+  else g.style.translate = x.toFixed(2) + 'px ' + y.toFixed(2) + 'px';
+}
+const ambBack = c => { const s = AMB.st.get(c.id); return !!s && s.t !== 0 && ambOut(c) && !c.closest('[inert]'); };    // 还有残留偏移要回位
+function ambFrame(now, dt) {
+  const since = now - AMB.last, look = since < D.idleAfter;
+  if (!ambOk()) return false;
+  AMB.up = look ? Math.min(1, AMB.up + dt / D.hero) : 0;
+  const v = Math.min(AMB.up, Math.max(0, (D.idleAfter - since) / D.hero));        // 速度包络：起步 / 收住各 --d-hero
+  let back = false;
+  for (const c of AMB.seen) {
+    if (!c.isConnected) { AMB.seen.delete(c); continue; }
+    if (c.closest('[inert]')) continue;
+    const s = ambS(c);
+    if (ambOut(c)) {
+      s.u = 0;
+      if (s.t === 0) continue;
+      s.w = Math.max(0, s.w - dt / D.hero);
+      if (s.w === 0) { s.t = 0; s.w = 1; } else back = true;
+    } else {
+      s.u = Math.min(1, s.u + dt / D.hero);
+      if (s.w < 1) { s.w = Math.min(1, s.w + dt / D.hero); back = true; }
+      s.t += dt * v * s.u;
+    }
+    ambPut(c, s);
+  }
+  AMB.wrote++;
+  return look || back;
+}
+function ambStep(now, dt) {             // 共享时钟的任务：返回 false 退订；抛错时 MO 也会删掉任务 → finally 里把 AMB.sub 清掉，下次输入能重新订阅
+  let go = false;
+  try { go = ambFrame(now, dt); } finally { if (!go) AMB.sub = null; }
+  return go;
+}
+function ambKick() {
+  if (AMB.sub || !ambOk()) return;
+  if (MO.now() - AMB.last < D.idleAfter || [...AMB.seen].some(ambBack)) { AMB.up = 0; AMB.sub = MO.run(ambStep); }
+}
+function ambPoke(e) {
+  if (lvl() !== 'full') { if (AMB.wrote) ambClear(); return; }
+  if (e && e.type) {                     // 只有卡片区里的输入（且不在切屏 / 拖动中）延长"在看"的窗口；IO / 回到前台只是重新判断能不能跑
+    const g = $('#groups'), t = e.type === 'keydown' ? document.activeElement : e.target;
+    if (!g || !t || !t.closest || !g.contains(t) || !ambStage()) return;
+    AMB.last = MO.now();
+  }
+  ambKick();
+}
+function ambClear() {                    // 换到 lite / off：静止在原位（档位切换是瞬时的）；相位保留，下次 full 从原位起步
+  document.querySelectorAll('#groups .card .glow').forEach(g => g.style.removeProperty('translate'));
+  for (const s of AMB.st.values()) { s.t = 0; s.u = 0; s.w = 1; }
+  AMB.wrote = 0;
+}
+function ambWatch() {                     // loadMoments 重画卡片之后：新 DOM 先按记账写回当前位置（不跳），再重新观察
+  if (!W.IntersectionObserver) return;
+  if (!AMB.io) AMB.io = new IntersectionObserver(es => {
+    for (const e of es) {
+      if (e.isIntersecting) AMB.seen.add(e.target);
+      else { AMB.seen.delete(e.target); const s = AMB.st.get(e.target.id); if (s) s.u = 0; }   // 离开视口：位置停住，回来速度从 0 缓起
+    }
+    ambKick();
+  });
+  AMB.io.disconnect(); AMB.seen.clear();
+  document.querySelectorAll('#groups .card').forEach(c => {
+    const s = AMB.st.get(c.id);
+    if (s) { s.u = 0; if (lvl() === 'full') ambPut(c, s); }
+    AMB.io.observe(c);
+  });
+  const g = $('#groups');
+  if (g && !AMB.mo) {                     // 开始播放 / 停用（.active / .off）不是输入：有残留偏移就起一次回位（≤ --d-hero）
+    AMB.mo = new MutationObserver(() => { if (lvl() === 'full' && [...AMB.seen].some(ambBack)) ambKick(); });
+    AMB.mo.observe(g, {attributes: true, attributeFilter: ['class'], subtree: true});
+  }
+}
+for (const ev of ['pointermove', 'pointerdown', 'wheel', 'keydown']) addEventListener(ev, ambPoke, {passive: true, capture: true});
+document.addEventListener('visibilitychange', () => { if (!document.hidden) ambKick(); });
+new MutationObserver(() => { if (lvl() !== 'full') ambClear(); }).observe(document.documentElement, {attributes: true, attributeFilter: ['data-motion']});   // 换到简化 / 关闭档：光斑回原位
 
 const css = document.createElement('style'); css.id = 'music-css';
 css.textContent = `
@@ -745,6 +922,11 @@ html:not([data-motion=full]) .ms-needle{transform:translate(calc(var(--nx,0px) -
 .ms-vol.dis .ms-mute{cursor:default}
 .ms-vol.dis .ms-mute:hover{color:var(--text-2)}
 .ms-vnote{display:block;margin-top:2px;font-size:var(--fs-xs);color:var(--muted)}
+/* 指路（review nit 9）：说明下面单独一行的文字按钮，下划线 = 能点；目标高 ≥ 24px（§7 第 5 条）；折行时左对齐 */
+.ms-vlink{display:block;min-height:24px;margin:0 0 -4px;padding:0;font:inherit;text-align:start;color:var(--text-2);text-decoration:underline;text-decoration-color:var(--line-strong);text-underline-offset:3px;cursor:pointer;
+  transition:color var(--d-fast) var(--ease-out),text-decoration-color var(--d-fast) var(--ease-out)}
+.ms-vlink:hover{color:var(--text);text-decoration-color:currentColor}
+.ms-vlink:focus-visible{outline:2px solid var(--gwen-hi);outline-offset:2px;border-radius:var(--r-sm)}
 .ms-vnote[hidden]{display:none}
 /* ---- 本局时间轴（竖排；V4.1：节点之间用缝线连起来，当前节点实心） ---- */
 .ms-game{display:flex;flex-direction:column;gap:10px;margin:18px -22px 0;padding:14px 22px 0;border-top:1px solid var(--line);font-size:var(--fs-sm);color:var(--muted);min-width:0}
@@ -787,7 +969,7 @@ html:not([data-motion=full]) .ms-needle{transform:translate(calc(var(--nx,0px) -
   .ms-mute{position:relative}
   .ms-mute::before{content:"";position:absolute;left:-16px;right:-8px;bottom:100%;height:48px;display:none}
   .ms-vol:hover:not(.vclosed) .ms-mute::before,.ms-vol:hover:not(.vclosed) .ms-vpop::after,.ms-vol.drag .ms-mute::before,.ms-vol.drag .ms-vpop::after{display:block}
-  .ms-vol:is(:hover,:focus-within):not(.vclosed) .ms-vpop,.ms-vol.drag .ms-vpop{opacity:1;visibility:visible;transform:none;transition:opacity var(--d-fast) var(--ease-out),transform var(--d-fast) var(--ease-out)}
+  .ms-vol:is(:hover,:focus-within,.vhold):not(.vclosed) .ms-vpop,.ms-vol.drag .ms-vpop{opacity:1;visibility:visible;transform:none;transition:opacity var(--d-fast) var(--ease-out),transform var(--d-fast) var(--ease-out)}
   .ms-vol.dis .ms-vtr{display:none}
   .ms-vol.dis .ms-vnote{margin:0;font-size:var(--fs-sm);white-space:normal}
   /* 本局弹层：按钮上方，右对齐 */
@@ -843,6 +1025,6 @@ NARROW.addEventListener('change', () => {
 });
 build(); render();
 
-W.MUSIC = {onState, onCards, tick, beatEls: () => (el && S.playing ? [el.nd] : []), gsKey, gsLabel, GS, _S: S, _WV: WV,
+W.MUSIC = {onState, onCards, tick, _AMB: AMB, ambPoke, beatEls: () => (el && S.playing ? [el.nd] : []), gsKey, gsLabel, GS, _S: S, _WV: WV,
   volSync: v => volSet(v, 'settings'), volValue: () => (volFromSet(), V.cur()), volFlush, volTake, volMute, _V: V, gameOpen};
 }

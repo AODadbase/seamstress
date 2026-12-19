@@ -98,7 +98,7 @@ html:not([data-motion=full]) .sw-tabs .patch{transition:none}
 .sw-tb button.t-gold i{background:var(--metal-gold)}.sw-tb button.t-prism i{background:var(--metal-prism);box-shadow:inset 0 0 0 1.5px var(--lavender)}
 .sw-count{margin-left:auto;font-size:var(--fs-sm);color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
 .sw-body{position:relative;flex:1;min-height:0}
-.sw-scroll{position:absolute;inset:0;overflow-y:auto;overflow-x:hidden;padding:8px 0 24px;overscroll-behavior:contain}
+.sw-scroll{position:absolute;inset:0;overflow-y:auto;overflow-x:hidden;padding:8px 0 24px;overscroll-behavior:contain;scrollbar-gutter:stable}   /* PR B2：滚动条宽度固定（--sb），对称排版只量一次 */
 .sw-sizer{position:relative;margin:0 24px}
 .sw-grid{position:absolute;inset:0 0 auto 0}
 .sw-row{position:absolute;left:0;right:0;height:${CARD_H}px;display:flex;gap:0;contain:layout size style}
@@ -125,15 +125,15 @@ html:not([data-motion=full]) .sw-tabs .patch{transition:none}
 .sw-card.sk{visibility:hidden}
 .sw-msg{position:absolute;left:24px;right:24px;top:40px;display:none;flex-direction:column;align-items:center;gap:12px;text-align:center;color:var(--text-2);font-size:var(--fs-lg);line-height:1.7}
 .sw-msg.on{display:flex}
-.sw-msg p{font-family:var(--chalk-font);max-width:36em}
+.sw-msg p{max-width:36em}   /* PR B2：整句说明不用 --chalk-font（粉笔字子集 wenkai-subset 只有约 180 个字，句子会一半粉笔字一半黑体）；和图鉴页 .cx-msg 同一规则 */
 .sw-msg svg{width:96px;height:96px}
 .sw-btn{height:32px;padding:0 16px;border-radius:var(--r-md);border:1px solid var(--gwen);color:var(--text);font-size:var(--fs-md);transition:background-color var(--d-fast) var(--ease-out)}
 .sw-btn:hover{background:var(--surface-2)}
 .sw-btn.ghost{border-color:var(--line-strong)}
-.sw-banner{display:flex;align-items:center;gap:16px;margin:4px 30px 12px;padding:12px 16px;border-radius:var(--r-lg);border:1.5px dashed var(--chalk);background:var(--surface-1)}
-.sw-banner p{flex:1;font-family:var(--chalk-font);color:var(--text-2);font-size:var(--fs-lg);line-height:1.6}
+.sw-banner{display:flex;align-items:center;gap:16px;margin:4px calc(30px - var(--sb, 0px)) 12px 30px;padding:12px 16px;border-radius:var(--r-lg);border:1.5px dashed var(--chalk);background:var(--surface-1)}
+.sw-banner p{flex:1;color:var(--text-2);font-size:var(--fs-lg);line-height:1.6}
 .sw-banner svg{width:48px;height:48px;flex:none}
-.sw-plain{padding:0 30px}
+.sw-plain{padding:0 calc(30px - var(--sb, 0px)) 0 30px}   /* --sb = 滚动条占宽（gridFit 写），右边扣掉它才和左边对称 */
 .sw-plain .sw-card{margin:0}
 .sw-cgrid{display:grid;grid-template-columns:repeat(auto-fill,156px);gap:12px;justify-content:start}
 .sw-cgrid.g21{grid-template-columns:repeat(7,minmax(0,156px))}
@@ -188,7 +188,7 @@ html:not([data-motion=full]) .sw-tabs .patch{transition:none}
 .sw-lad div span{font-variant-numeric:tabular-nums;margin-left:auto;color:var(--muted)}
 .sw-lad .bdg{--bdg:40px;width:40px;height:40px;display:block}
 .sw-first{margin-top:12px;padding:12px;border-radius:var(--r-md);background:var(--surface-1);font-size:var(--fs-md);color:var(--text-2);line-height:1.6}
-.sw-first .note{font-family:var(--chalk-font);color:var(--chalk)}
+.sw-first .note{color:var(--chalk)}   /* 粉笔色留着，字体回 --sans（同上）；粉笔字只给子集全覆盖的短批注（.sw-sealtxt「封口 · 再解锁 N 个」，五种语言都在子集里，tests/ui/test_b2_pages.py 核对） */
 .sw-first .sw-btn{margin-top:8px}
 .sw-btn.sw-cxgo{margin-top:12px}
 .sw-slim{display:grid;grid-template-columns:32px 1fr auto;gap:4px 8px;align-items:center;margin-top:8px}
@@ -602,11 +602,23 @@ const rows = new Map(), free = [], cells = new Set();     // cells：所有还�
 // rAF 里补缓冲行不再读 scrollTop / offsetTop（gate U4 r2 长任务诊断：强制同步布局）
 let baseTop = null;
 const gridBase = () => (baseTop === null ? (baseTop = els.sizer.offsetTop) : baseTop);
+// PR B2（图鉴 QA Q9，成就页同一写法）：卡片网格左右对称。原来 cols / cellW 按 clientWidth（已减掉滚动条）算、余数和滚动条都堆在右边：
+// 左 30px、右 42–43px。现在按面板宽（滚动容器 offsetWidth，含滚动条）排：可排宽 = 面板宽 − 2 × GUTTER/2，列宽取整的余数两边平分，
+// 右外边距再扣掉滚动条实际占的宽 sb（WebView2 常规滚动条 8px；WKWebView 叠加滚动条 0；scrollbar-gutter:stable 让它不随内容长短变）。
+// 结果：每张卡可见的左右边都离面板边 GUTTER/2 + 6 = 30px（和横幅、底栏同一条线），两平台一样。图鉴页（codex.js）共用这一个函数。
+function gridFit(scroll, sizer, colw, edge) {
+  const P = scroll.offsetWidth, sb = Math.max(0, P - scroll.clientWidth);
+  const span = Math.max(colw, P - 2 * edge), cols = Math.max(1, Math.floor(span / colw)), cell = Math.floor(span / cols), r = span - cols * cell;
+  scroll.style.setProperty('--sb', sb + 'px');
+  sizer.style.marginLeft = edge + Math.floor(r / 2) + 'px';
+  sizer.style.marginRight = edge + Math.ceil(r / 2) - sb + 'px';
+  return {cols, cell};
+}
 function layout() {
-  const w = els.sizer.clientWidth || (els.scroll.clientWidth - GUTTER);
+  const fit = gridFit(els.scroll, els.sizer, COLW, GUTTER / 2);
   baseTop = els.sizer.offsetTop;
-  S.cols = Math.max(1, Math.floor((els.scroll.clientWidth - GUTTER) / COLW));
-  S.cellW = Math.floor(w / S.cols);
+  S.cols = fit.cols;
+  S.cellW = fit.cell;
   const nrows = Math.ceil(S.total / S.cols);
   els.sizer.style.height = nrows * ROW + 'px';
   els.grid.setAttribute('aria-rowcount', String(nrows));       // 总行数，不是渲染行数（minor 13）
@@ -1225,6 +1237,6 @@ async function openAch(id) {
   await open();
   try { const d = await callApi('ach_get', {id}); openAchDetail(d); } catch (e) {}
 }
-const SW = W.SW = {open, close, isOpen: () => S.open, openTitle, openAch, state: S, tti: 0, lastReveal: null, root: () => root,
+const SW = W.SW = {open, close, isOpen: () => S.open, openTitle, openAch, state: S, gridFit, tti: 0, lastReveal: null, root: () => root,
   badgeCount: () => (root ? root.querySelectorAll('.sw-grid .bdg-svg').length : 0)};
 }

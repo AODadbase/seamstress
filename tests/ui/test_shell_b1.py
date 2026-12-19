@@ -354,8 +354,9 @@ def test_volume_disabled_for_external_player(env):
     r = P.js("""() => { const v = document.querySelector('.ms-vol'), t = document.querySelector('.ms-vtr'), m = document.querySelector('.ms-mute'), n = document.querySelector('.ms-vnote');
         let op = 1; for (let e = n; e; e = e.parentElement) op *= +getComputedStyle(e).opacity;
         return [v.classList.contains('dis'), t.tabIndex, t.getAttribute('aria-disabled'), m.getAttribute('aria-disabled'), t.getAttribute('aria-describedby'), m.getAttribute('aria-describedby'),
-                n.id, n.hidden, n.getBoundingClientRect().height > 0, n.textContent, op, getComputedStyle(t).pointerEvents]; }""")
-    assert r == [True, -1, "true", "true", "ms-vnote", "ms-vnote", "ms-vnote", False, True, "外部播放器的音量请在播放器里调", 1, "none"], r
+                n.id, n.hidden, n.getBoundingClientRect().height > 0, n.querySelector('.ms-vnote-t').textContent, op, getComputedStyle(t).pointerEvents]; }""")
+    # CHECK-1（QA L3）：describedby 只指向说明句 .ms-vnote-t（指路按钮的文字不并进描述）
+    assert r == [True, -1, "true", "true", "ms-vnote-t", "ms-vnote-t", "ms-vnote", False, True, "外部播放器的音量请在播放器里调", 1, "none"], r
     P.calls.clear()
     t = rect(P, ".ms-vtr")
     P.p.mouse.click(t["x"] + t["w"] * .2, t["y"] + 10)
@@ -385,7 +386,7 @@ def test_volume_disabled_explained_below_1100(env):
     P.js("() => document.querySelector('.ms-mute').focus()")
     P.p.wait_for_function("() => +getComputedStyle(document.querySelector('.ms-vpop')).opacity > .99")
     r = P.js("""() => { const n = document.querySelector('.ms-vnote'), t = document.querySelector('.ms-vtr'), b = n.getBoundingClientRect();
-        return [getComputedStyle(t).display, b.height > 0 && b.top >= 0 && b.right <= innerWidth, n.textContent]; }""")
+        return [getComputedStyle(t).display, b.height > 0 && b.top >= 0 && b.right <= innerWidth, n.querySelector('.ms-vnote-t').textContent]; }""")
     assert r == ["none", True, "外部播放器的音量请在播放器里调"], r
     P.close()
 
@@ -411,6 +412,90 @@ def test_volume_popover_below_1100(env, theme):
     P.p.wait_for_function("() => +getComputedStyle(document.querySelector('.ms-vpop')).opacity < .01")
     P.js("() => document.querySelector('.ms-mute').focus()")                 # 键盘聚焦喇叭也弹出
     P.p.wait_for_function("() => +getComputedStyle(document.querySelector('.ms-vpop')).opacity > .99")
+    P.close()
+
+
+# ---------------- review nit 9（PR B2）：外接播放器时，本地音效音量的指路 ----------------
+SFX_LINK = {"zh": "本地音效的音量在「设置 › 声音」里调", "en": "Local sound effects: set their volume in Settings › Sound",
+            "es": "Efectos de sonido locales: ajusta su volumen en Ajustes › Sonido",
+            "ja": "ローカル効果音の音量は「設定 › サウンド」で調整できます", "ko": "로컬 효과음 볼륨은 「설정 › 사운드」에서 조절할 수 있습니다"}
+
+
+@pytest.mark.parametrize("lang", list(SFX_LINK))
+def test_external_player_sfx_link_copy(env, lang):
+    """外接播放器的说明后面有一句可点的指路：5 种语言，路径名和设置页的导航 / 分区标题逐字一致；不用「缝」比喻；内置播放器时整行不出现。"""
+    P = page(env, w=1440, h=900, ext=True, lang=lang)
+    r = P.js("""() => { const a = document.querySelector('.ms-vlink'), b = a.getBoundingClientRect();
+        return [a.tagName, a.type, a.textContent, b.width > 0, b.height >= 24, t('settings') + ' › ' + t('sec_sound')]; }""")
+    assert r[:5] == ["BUTTON", "button", SFX_LINK[lang], True, True], r
+    assert r[5] in r[2]
+    for w in ("缝", "縫", "stitch", "sew", "cos", "바느질", "꿰매"):
+        assert w not in r[2].lower(), r[2]
+    P.js("() => MUSIC.onState({playing: 'lobby', track: 'X', bpm: 118, pos: 40, dur: 192, game: true, external: false})")
+    assert P.js("() => document.querySelector('.ms-vlink').getClientRects().length") == 0
+    P.close()
+
+
+@pytest.mark.parametrize("w,h", [(1440, 900), (960, 680)])
+def test_external_player_sfx_link_opens_sound_settings(env, w, h):
+    """点指路：打开 设置 › 声音，焦点在「本地音乐音量」滑条上，那一行有 .goto 描边（离开滑条就去掉）；在这里调的值照常走 MUSIC 的唯一保存入口。
+    < 1100 时指路在喇叭的弹层里（悬停喇叭可见、可点），点了弹层收起。"""
+    P = page(env, w=w, h=h, ext=True, vol=.5)
+    if w < 1100:
+        m = rect(P, ".ms-mute")
+        P.p.mouse.move(m["x"] + m["w"] / 2, m["y"] + m["h"] / 2)
+        P.p.wait_for_function(VPOP + " > .99")
+    P.p.click(".ms-vlink")
+    P.p.wait_for_function("() => document.querySelector('#settings').classList.contains('on') && document.activeElement && !!document.activeElement.closest('#set-music-vol')")
+    r = P.js("""() => { const row = document.querySelector('#set-music-vol').closest('.fr'), b = row.getBoundingClientRect(), body = document.querySelector('#setbody').getBoundingClientRect();
+        return [document.querySelector('#setnav button.on span').textContent, row.classList.contains('goto'), getComputedStyle(row).outlineStyle, b.top >= body.top && b.bottom <= body.bottom]; }""")
+    assert r == ["声音", True, "solid", True], r
+    if w < 1100:
+        assert P.js("() => document.querySelector('.ms-vol').classList.contains('vclosed')")
+    P.calls.clear()
+    P.p.keyboard.press("End")
+    P.p.wait_for_function("() => document.querySelector('#set-music-vol .pill').textContent === '100%'")
+    P.p.wait_for_timeout(600)
+    assert [a.get("value") for a in calls(P, "settings_patch") if a.get("path") == "general.music_volume"] == [1], P.calls
+    P.p.keyboard.press("Tab")
+    assert not P.js("() => document.querySelector('#set-music-vol').closest('.fr').classList.contains('goto')")
+    P.close()
+
+
+@pytest.mark.parametrize("lang", list(SFX_LINK))
+def test_external_player_sfx_link_accessible_name(env, lang):
+    """CHECK-1（QA L3 / review 建议 3）：指路按钮的可访问名称 = 看得见的文字（开头一致，WCAG 2.5.3）+「按下打开设置」；
+    喇叭 / 轨道的描述只有说明句，不含按钮文字。设置页「本地音乐音量」滑条有可访问名称（QA L2，复用 music_vol 文案键）。"""
+    P = page(env, w=1440, h=900, ext=True, lang=lang)
+    r = P.js("""() => { const a = document.querySelector('.ms-vlink'), d = document.getElementById(document.querySelector('.ms-mute').getAttribute('aria-describedby'));
+        return [a.getAttribute('aria-label'), a.textContent, d.textContent, t('vol_ext'), t('music_vol')]; }""")
+    name, vis, desc, ext, mv = r
+    assert name.startswith(vis) and len(name) > len(vis) + 3, r
+    assert desc == ext and vis not in desc, r
+    assert P.p.get_by_role("button", name=name, exact=True).count() == 1
+    P.p.click(".ms-vlink")
+    P.p.wait_for_function("() => document.activeElement && !!document.activeElement.closest('#set-music-vol')")
+    sl = P.p.get_by_role("slider", name=mv, exact=True)
+    assert sl.count() == 1
+    assert P.js("() => document.activeElement.getAttribute('aria-label')") == mv
+    P.close()
+
+
+@pytest.mark.parametrize("how", ["throw", "missing"])
+def test_external_player_sfx_link_focus_falls_back(env, how):
+    """CHECK-1（review 建议 3）：跳转失败（openSettings 抛错 / 打开了但没有那条滑条）时焦点不掉到 <body>，交回喇叭。< 1100 弹层同时收起。"""
+    P = page(env, w=960, h=680, ext=True)
+    if how == "throw":
+        P.js("() => { window.openSettings = async () => { throw new Error('nope'); }; }")
+    else:
+        P.js("() => { window.openSettings = async () => {}; }")
+    P.js("() => document.querySelector('.ms-mute').focus()")
+    P.p.wait_for_function("() => getComputedStyle(document.querySelector('.ms-vpop')).visibility === 'visible'")
+    P.p.keyboard.press("Tab")
+    assert P.js("() => document.activeElement.className") == "ms-vlink"
+    P.p.keyboard.press("Enter")
+    P.p.wait_for_timeout(200)
+    assert P.js("() => document.activeElement.className") == "ms-mute"
     P.close()
 
 
@@ -552,6 +637,142 @@ def test_volume_bridge_does_not_block_buttons(env):
 
 
 VPOP = "() => +getComputedStyle(document.querySelector('.ms-vpop')).opacity"
+VSHOWN = "() => getComputedStyle(document.querySelector('.ms-vpop')).visibility === 'visible'"
+
+
+def _speaker_open(P):
+    m = rect(P, ".ms-mute")
+    x0, y0 = m["x"] + m["w"] / 2, m["y"] + m["h"] / 2
+    P.p.mouse.move(x0, y0)
+    P.p.wait_for_function(VPOP + " > .99")
+    return x0, y0
+
+
+@pytest.mark.parametrize("motion", ["off", "lite", "full"])
+def test_volume_popover_shallow_diagonal_keeps_open(env, motion):
+    """B1 已知限制（PR B2 修）：从喇叭沿很浅的斜线去弹层最左端，路上会走出喇叭那一列的桥；
+    原来只有 full 靠 visibility 晚收撑过去，off / lite 立刻收起、点不到轨道。现在靠指针三角区（离开点 + 弹层的凸包）保持打开，三档一样。
+    每一步都断言弹层可见；最后点最左端，音量到 ≤ 5。"""
+    P = page(env, w=960, h=680, game=True, motion=motion)
+    x0, y0 = _speaker_open(P)
+    t = rect(P, ".ms-vtr")
+    tx, ty = t["x"] + 4, t["y"] + 10
+    left = False
+    for i in range(1, 17):
+        P.p.mouse.move(x0 + (tx - x0) * i / 16, y0 + (ty - y0) * i / 16)
+        left = left or not P.js("() => document.querySelector('.ms-vol').matches(':hover')")
+        assert P.js(VSHOWN), (motion, i)
+    assert left, "路径没有走出桥：这条测试没测到三角区"
+    P.p.mouse.click(tx, ty)
+    assert now(P) <= 5, now(P)
+    P.close()
+
+
+@pytest.mark.parametrize("motion", ["off", "lite", "full"])
+def test_volume_popover_hold_ends_off_course_or_stalled(env, motion):
+    """三角区只认"正朝弹层走"：① 从喇叭水平往左去「本局」= 走出凸包 → 弹层收起，「本局」上沿照常点得到（没有新的热区挡按钮）；
+    ② 在三角区里停住超过 --d-slow → 收起；③ 三角区里按到别处（管理场景）→ 收起，点击照常落到按钮上。"""
+    P = page(env, w=960, h=680, game=True, motion=motion)
+    x0, y0 = _speaker_open(P)
+    g = rect(P, ".ms-gbtn")
+    P.p.mouse.move(g["x"] + g["w"] / 2, y0, steps=6)
+    P.p.wait_for_function("() => !document.querySelector('.ms-vol').classList.contains('vhold')", timeout=500)
+    P.p.wait_for_function("() => getComputedStyle(document.querySelector('.ms-vpop')).visibility === 'hidden'")
+    P.p.mouse.click(g["x"] + g["w"] / 2, g["y"] + 3)
+    assert P.js("() => document.querySelector('#mstrip').classList.contains('gopen')")
+    P.p.keyboard.press("Escape")
+    # ② 停住
+    x0, y0 = _speaker_open(P)
+    t = rect(P, ".ms-vtr")
+    tx, ty = t["x"] + 4, t["y"] + 10
+    P.p.mouse.move(x0 + (tx - x0) * .35, y0 + (ty - y0) * .35, steps=5)
+    assert P.js("() => document.querySelector('.ms-vol').classList.contains('vhold')")
+    slow = P.js("() => MO.D.slow")
+    P.p.wait_for_timeout(slow + 120)
+    assert P.js("() => !document.querySelector('.ms-vol').classList.contains('vhold')")
+    P.p.wait_for_function("() => getComputedStyle(document.querySelector('.ms-vpop')).visibility === 'hidden'")
+    # ③ 三角区里按下别的按钮
+    P.p.mouse.move(5, 300)
+    x0, y0 = _speaker_open(P)
+    P.p.mouse.move(x0 + (tx - x0) * .35, y0 + (ty - y0) * .35, steps=5)
+    assert P.js("() => document.querySelector('.ms-vol').classList.contains('vhold')")
+    got = P.js("""() => { window.__mg = 0; const b = document.querySelector('.ms-mg'); b.addEventListener('click', () => window.__mg++, {once: true, capture: true}); return 1; }""")
+    mg = rect(P, ".ms-mg")
+    P.p.mouse.click(mg["x"] + mg["w"] / 2, mg["y"] + 3)
+    assert got and P.js("() => window.__mg") == 1
+    assert P.js("() => !document.querySelector('.ms-vol').classList.contains('vhold')")
+    P.close()
+
+
+def test_volume_popover_hold_esc_and_focus_case(env):
+    """三角区里按 Esc：弹层收起、hold 结束；点过轨道（焦点在轨道上）再朝外斜着走开：一走出凸包就收起，焦点交给喇叭。"""
+    P = page(env, w=960, h=680, game=True)
+    x0, y0 = _speaker_open(P)
+    t = rect(P, ".ms-vtr")
+    tx, ty = t["x"] + 4, t["y"] + 10
+    P.p.mouse.move(x0 + (tx - x0) * .35, y0 + (ty - y0) * .35, steps=5)
+    assert P.js("() => document.querySelector('.ms-vol').classList.contains('vhold')")
+    P.p.keyboard.press("Escape")
+    assert P.js("() => !document.querySelector('.ms-vol').classList.contains('vhold')")
+    assert not P.js(VSHOWN)
+    P.p.mouse.move(5, 300)
+    x0, y0 = _speaker_open(P)
+    P.p.mouse.click(t["x"] + t["w"] * .5, t["y"] + 10)                # 轨道拿到焦点
+    assert P.js("() => document.activeElement.classList.contains('ms-vtr')")
+    P.p.mouse.move(t["x"] - 60, t["y"] + 10, steps=4)                 # 从弹层左边出去、继续往左 = 离开凸包
+    P.p.wait_for_function("() => getComputedStyle(document.querySelector('.ms-vpop')).visibility === 'hidden'")
+    assert P.js("() => document.activeElement.className") == "ms-mute"
+    P.close()
+
+
+@pytest.mark.parametrize("motion", ["off", "full"])
+def test_volume_popover_hold_needs_progress_toward_popover(env, motion):
+    """CHECK-1（review 建议 2）：三角区还要看方向。① 在三角区里朝弹层走一段再往回（离弹层变远）→ 立刻收起；
+    ② 在三角区里来回晃（离弹层不再变近）→ 计时器不续，最多 --d-slow 后收起，不会一直开着；
+    ③ 悬停区不挡按钮：hold 期间「本局」和管理场景的命中测试仍是按钮本身。"""
+    P = page(env, w=960, h=680, game=True, motion=motion)
+    slow = P.js("() => MO.D.slow")
+    x0, y0 = _speaker_open(P)
+    t = rect(P, ".ms-vtr")
+    tx, ty = t["x"] + 4, t["y"] + 10
+    pt = lambda k: (x0 + (tx - x0) * k, y0 + (ty - y0) * k)
+    P.p.mouse.move(*pt(.45), steps=6)
+    assert P.js("() => document.querySelector('.ms-vol').classList.contains('vhold')")
+    for name in (".ms-gbtn", ".ms-mg"):                                  # ③
+        g = rect(P, name)
+        assert P.js(f"() => document.elementFromPoint({g['x'] + g['w'] / 2}, {g['y'] + 3}).closest('{name}') !== null"), name
+    P.p.mouse.move(*pt(.25), steps=3)                                     # ① 往回走
+    P.p.wait_for_function("() => !document.querySelector('.ms-vol').classList.contains('vhold')", timeout=300)
+    P.p.wait_for_function("() => getComputedStyle(document.querySelector('.ms-vpop')).visibility === 'hidden'")
+    # ② 来回晃：每 40ms 一下，在 0.30 ↔ 0.34 之间往返（凸包内），持续 3 × --d-slow
+    P.p.mouse.move(5, 300)
+    x0, y0 = _speaker_open(P)
+    P.p.mouse.move(*pt(.34), steps=4)
+    assert P.js("() => document.querySelector('.ms-vol').classList.contains('vhold')")
+    t0 = P.js("() => performance.now()")
+    closed_at = None
+    for i in range(int(3 * slow / 40)):
+        a, b = pt(.32 + (.02 if i % 2 else -.02))
+        P.p.mouse.move(a + (3 if i % 2 else -3), b)                      # 横着、前后小幅晃
+        P.p.wait_for_timeout(40)
+        if not P.js("() => document.querySelector('.ms-vol').classList.contains('vhold')"):
+            closed_at = P.js("() => performance.now()") - t0
+            break
+    assert closed_at is not None and closed_at <= slow + 250, closed_at
+    P.close()
+
+
+def test_volume_popover_hold_through_left_edge_still_works_after_direction_rule(env):
+    """方向判断不误伤正常路线：从喇叭直接、慢速（每步 60ms）走到弹层左端，全程保持打开。"""
+    P = page(env, w=960, h=680, game=True, motion="off")
+    x0, y0 = _speaker_open(P)
+    t = rect(P, ".ms-vtr")
+    tx, ty = t["x"] + 4, t["y"] + 10
+    for i in range(1, 21):
+        P.p.mouse.move(x0 + (tx - x0) * i / 20, y0 + (ty - y0) * i / 20)
+        P.p.wait_for_timeout(60)
+        assert P.js(VSHOWN), i
+    P.close()
 
 
 def test_volume_popover_esc_and_leave(env):

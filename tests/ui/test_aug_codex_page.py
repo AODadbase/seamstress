@@ -219,13 +219,12 @@ def test_locked_style(env):
         assert "lock" in c["cls"].split() and "st-locked" in c["badge"] and c["lv_rects"] == 0
         if c["img"]:
             assert c["lockimg"]
-    r = P.js("""() => { const g = document.querySelector('.cx-card.lock .bdg-img.lock'), im = g.querySelector('image');
-        const f = document.getElementById('bdg-f-chalk');
-        return [g.getAttribute('opacity'), im.getAttribute('filter'), !!f && !!f.querySelector('feColorMatrix[type=saturate][values="0"]'),
-                getComputedStyle(f.querySelector('feFlood')).floodColor, getComputedStyle(document.documentElement).getPropertyValue('--chalk').trim(),
-                !!document.querySelector('.cx-card.lock .bdg-metal')]; }""")
-    assert r[0] == ".45" and r[1] == "url(#bdg-f-chalk)" and r[2], r
-    assert not r[5], "锁定 = 粉笔裁片，没有金属"
+    # PR B2（WKWebView 兜底）：锁定的图标不再画原图 + SVG 滤镜，而是 --bg-deep / --chalk 两块纯色、用图标当遮罩（与滤镜无关）
+    r = P.js("""() => { const g = document.querySelector('.cx-card.lock .bdg-img.lock');
+        return [g.getAttribute('opacity'), g.querySelectorAll('image').length, [...g.querySelectorAll('rect')].map(x => x.getAttribute('fill') + '|' + /^url\(#bdg-mk-\d+[al]\)$/.test(x.getAttribute('mask'))),
+                !!document.querySelector('.cx-card.lock .bdg-metal'), document.querySelectorAll('filter#bdg-f-chalk').length]; }""")
+    assert r[0] == ".45" and r[1] == 0 and r[2] == ["var(--bg-deep)|true", "var(--chalk)|true"] and r[4] == 0, r
+    assert not r[3], "锁定 = 粉笔裁片，没有金属"
     P.js("() => { document.querySelector('.cx-scroll').scrollTop = 0; }")
     P.p.wait_for_timeout(50)
     un = P.js("() => [...document.querySelectorAll('.cx-card:not(.lock)[data-i] image')].map(i => i.getAttribute('filter'))")
@@ -521,7 +520,7 @@ def test_widths_no_overflow(env, w, lang):
     P = opened(env, big(lang=lang), w=w, h=900 if w > 1000 else 680, lang=lang)
     assert P.js(OVER) == []
     cols = P.js("() => CODEX.state.cols")
-    assert cols == (w - 48 - 15) // 168 or cols == (w - 48) // 168            # 常规滚动条（scrollbar-gutter: stable）占宽
+    assert cols == (w - 48) // 168            # PR B2（QA Q9）：按面板宽排（含滚动条），左右对称；滚动条占宽从右外边距里扣
     # < 1100（B1 断点 1099.98）：页头数字收一号；≥ 1100 原样
     fs = P.js("() => getComputedStyle(document.querySelector('.cx-got b')).fontSize")
     want = P.js("(v) => getComputedStyle(document.documentElement).getPropertyValue(v).trim()", "--fs-3xl" if w < 1100 else "--fs-4xl")

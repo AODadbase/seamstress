@@ -114,9 +114,10 @@ function ensureDefs() {
   for (const [c, body] of Object.entries(PAT)) pats += `<pattern id="bdg-p-${c}" width="6" height="6" patternUnits="userSpaceOnUse" style="fill:var(--lace);stroke:var(--lace)">${body}</pattern>`;
   defs.innerHTML = `<defs>
 <radialGradient id="bdg-m-silver" cx=".35" cy=".3" r=".85">${st(0, '--metal-silver-hi')}${st(.55, '--metal-silver')}${st(1, '--metal-silver-lo')}</radialGradient>
-<radialGradient id="bdg-m-gold" cx=".35" cy=".3" r=".85">${st(0, '--metal-gold-hi')}${st(.55, '--metal-gold')}${st(1, '--metal-gold-lo')}</radialGradient>
+<radialGradient id="bdg-m-gold" cx=".35" cy=".3" r=".85"><stop offset="0" class="bm-hi"/><stop offset=".55" class="bm-mid"/><stop offset="1" class="bm-lo"/></radialGradient>
 <radialGradient id="bdg-m-prism" cx=".35" cy=".3" r=".85">${st(0, '--metal-prism-hi')}${st(.55, '--metal-prism')}${st(1, '--metal-prism-lo')}</radialGradient>
 <linearGradient id="bdg-film" x1="0" y1="0" x2="96" y2="96" gradientUnits="userSpaceOnUse" spreadMethod="reflect">${st(0, '--prism-1')}${st(.3, '--prism-2')}${st(.55, '--prism-3')}${st(.78, '--prism-4')}${st(1, '--prism-5')}</linearGradient>
+<linearGradient id="bdg-film-s" x1="16" y1="16" x2="80" y2="80" gradientUnits="userSpaceOnUse">${st(0, '--prism-1')}${st(.36, '--prism-2')}${st(.66, '--prism-4')}${st(1, '--prism-5')}</linearGradient>
 <pattern id="bdg-grid" width="12" height="12" patternUnits="userSpaceOnUse"><path d="M12 0H0V12" fill="none" style="stroke:var(--gwen)" stroke-opacity=".12" stroke-width=".8"/></pattern>
 <pattern id="bdg-t-weave" width="40" height="40" patternUnits="userSpaceOnUse"><image href="assets/tex/weave.png" width="40" height="40"/></pattern>
 <pattern id="bdg-t-weave90" width="40" height="40" patternUnits="userSpaceOnUse" patternTransform="rotate(90 48 48)"><image href="assets/tex/weave.png" width="40" height="40"/></pattern>
@@ -188,20 +189,34 @@ function levelTab(n, size, chalk) {
 // ---------- 官方图标（o.img：海克斯图鉴；本机 /aug/{id}.png 的地址，可选；没有 = 输出和以前逐字相同） ----------
 // 纹章画在哪，图标就画在哪：替代纹章，放进中心圆（布芯 r27，直径 54），裁成圆形，按中心圆直径的 1.35 倍（72.9）绘制——
 // 官方图标四周留白多，放大后主体正好铺满圆。≤ 24px 本来就没有纹章（一点）= 不画；封口不画（不透露内容）。
-// 未解锁：去饱和 + 粉笔色调（滤镜 bdg-f-chalk：灰度 × --chalk，只用 token）+ opacity .45。图标 404 时由调用方不传 img（族字形占位）。
+// 未解锁：去饱和 + 粉笔色调 + opacity .45。PR B2（Mac WKWebView 兜底）：不再用 SVG 滤镜（bdg-f-chalk）——滤镜在 WKWebView 上
+// 不生效时图标会原色显示，看起来像已解锁。现在未解锁的图标根本不画原图，只画两块纯色、用图标本身当遮罩：
+//   ① --bg-deep 一块，遮罩 = 图标的 alpha（mask-type:alpha）；② --chalk 一块，遮罩 = 图标的亮度 × alpha（亮度遮罩）。
+// 叠起来 = 亮度 × 粉笔色、alpha 不变，和原滤镜（saturate 0 → × --chalk → 按原 alpha 裁）同一个结果；画面上只有两种 token 色，
+// 任何引擎、任何滤镜设置下都不可能出现原色。遮罩只是 <mask>（SVG 1.1，Safari / Chromium 都早已支持），与滤镜无关。
+// 图标 404 时由调用方不传 img（族字形占位）。
 const IMG_D = 54 * 1.35, IMG_XY = f2(48 - IMG_D / 2), IMG_WH = f2(IMG_D);
 const esc = v => String(v).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 function imgOf(o) { return typeof o.img === 'string' && o.img ? o.img : ''; }
-function imgDefs() {
-  if (document.getElementById('bdg-f-chalk')) return;
-  ensureDefs().querySelector('defs').insertAdjacentHTML('beforeend', '<filter id="bdg-f-chalk" color-interpolation-filters="sRGB">'
-    + '<feColorMatrix type="saturate" values="0" result="g"/><feFlood style="flood-color:var(--chalk)" result="c"/>'
-    + '<feBlend in="g" in2="c" mode="multiply" result="m"/><feComposite in="m" in2="SourceGraphic" operator="in"/></filter>');
+const IMG_BOX = `x="${IMG_XY}" y="${IMG_XY}" width="${IMG_WH}" height="${IMG_WH}"`;
+function imgTag(src) {
+  return `<image href="${esc(src)}" ${IMG_BOX} preserveAspectRatio="xMidYMid slice" clip-path="url(#bdg-c-core)"/>`;
 }
-function imgTag(src, chalk) {
-  if (chalk) imgDefs();
-  return `<image href="${esc(src)}" x="${IMG_XY}" y="${IMG_XY}" width="${IMG_WH}" height="${IMG_WH}" preserveAspectRatio="xMidYMid slice" clip-path="url(#bdg-c-core)"`
-    + (chalk ? ' filter="url(#bdg-f-chalk)"' : '') + '/>';
+// 每个图标地址一对遮罩（放在共享 defs 里，按地址复用；id 按出现顺序编号，不用哈希 → 不会撞号）
+const MASKS = new Map();
+function imgMask(src) {
+  let id = MASKS.get(src);
+  if (id && document.getElementById(id + 'a')) return id;
+  id = id || 'bdg-mk-' + (MASKS.size + 1);
+  MASKS.set(src, id);
+  const im = `<image href="${esc(src)}" ${IMG_BOX} preserveAspectRatio="xMidYMid slice"/>`, box = 'maskUnits="userSpaceOnUse" x="0" y="0" width="96" height="96"';
+  ensureDefs().querySelector('defs').insertAdjacentHTML('beforeend', `<mask id="${id}a" ${box} style="mask-type:alpha">${im}</mask><mask id="${id}l" ${box} style="mask-type:luminance">${im}</mask>`);
+  return id;
+}
+function imgChalk(src) {
+  const id = imgMask(src);
+  return `<g clip-path="url(#bdg-c-core)"><rect class="bdg-ink" ${IMG_BOX} fill="var(--bg-deep)" mask="url(#${id}a)"/>`
+    + `<rect class="bdg-tint" ${IMG_BOX} fill="var(--chalk)" mask="url(#${id}l)"/></g>`;
 }
 
 // ---------- 小尺寸（≤ 40px）徽章：PM 终审 U4 r1 §1 ----------
@@ -213,9 +228,11 @@ const SM_STITCH = {silver: 'M13 48A35 35 0 1 0 83 48A35 35 0 1 0 13 48Z', gold: 
 function flatFace(o, tier, size, px) {
   const small = size <= 24, other = o.owner === 'other';
   const shape = tier === 'prism' && small ? SHAPE.prism8 : SHAPE[tier];
-  const outline = tier === 'gold' ? 'var(--metal-gold-lo)' : 'var(--silver-lo)';
+  // PR B2（盲测里 40px 棱彩被认成第二枚银）：25–40px 的棱彩彩膜换成紧凑色带 #bdg-film-s（--prism-1 → 2 → 4 → 5，去掉中间那条 --mist 白带，
+  // 只铺满徽章 16–80 这一段）、不透明度 .38 → .9，外缘描边用 --metal-prism-lo（紫）而不是和银同一个 --silver-lo。只改用法，不加 token；≤ 24px 不变。
+  const outline = tier === 'gold' ? 'var(--metal-gold-lo)' : tier === 'prism' && !small ? 'var(--metal-prism-lo)' : 'var(--silver-lo)';
   let s = `<g class="bdg-metal"><path d="${shape}" fill="url(#bdg-m-${tier})" stroke="${outline}" stroke-width="${f2(Math.max(1.3, .9 * px))}"/>`;
-  if (tier === 'prism') s += `<g clip-path="url(#bdg-c-prism${small ? '8' : ''})"><rect class="bdg-film" x="-96" y="-96" width="288" height="288" fill="url(#bdg-film)" opacity=".38"/></g>`;
+  if (tier === 'prism') s += `<g clip-path="url(#bdg-c-prism${small ? '8' : ''})"><rect class="bdg-film" x="-96" y="-96" width="288" height="288" fill="url(#bdg-film${small ? '' : '-s'})" opacity="${small ? '.38' : '.9'}"/></g>`;
   s += '</g>';
   // 唯一一道缝线：我的 = --gwen 平针（下垫 --bg-deep 阴影针），队友 = --silver 实线；≤ 24px 实线
   const rw = small ? 2.4 : Math.max(1.6, .9 * px), st = SM_STITCH[tier];
@@ -245,7 +262,7 @@ function svg(o) {
     const shape = state === 'sealed' ? CHALK_SHAPE.gold : CHALK_SHAPE[tier];
     s += `<g class="bdg-chalk"><path d="${shape}" fill="url(#bdg-grid)"/>`
       + `<path d="${shape}" fill="none" stroke="var(--chalk)" stroke-width="${f2(Math.max(1.6, 1.25 * px))}" stroke-dasharray="${small ? `${f2(2 * px)} ${f2(1.5 * px)}` : '6 4'}" stroke-linecap="${small ? 'butt' : 'round'}"/></g>`;   // ≤ 24px：2 / 1.5 屏幕像素的虚线（gate U1 遗留 4：7 5 在 20px 下读成实线）
-    if (state === 'locked' && !small && imgOf(o)) s += `<g class="bdg-img lock" opacity=".45">${imgTag(imgOf(o), true)}</g>`;
+    if (state === 'locked' && !small && imgOf(o)) s += `<g class="bdg-img lock" opacity=".45">${imgChalk(imgOf(o))}</g>`;
     else if (state === 'locked' && !small) {
       const g = glyphId(o.family);
       const [gx, gw] = mid ? SM_G : [33, 30];
@@ -376,10 +393,22 @@ css.textContent = `
 .bdg[role=button]:active{transform:scale(.97)}
 .bdg:focus-visible{outline:2px solid var(--gwen-hi);outline-offset:2px}
 html:not([data-motion=full]) .bdg .bdg-film{transform:none}
+/* 黄金档金属：停点颜色写在这里（不写行内），主题才能换用法。蓝白（N-3，PR B2）：--metal-gold = --gold #865C12 是浅底上的"深金字色"，
+   拿来当金属面读成暗铜 → 面改用 --gold-hi（和蓝白页面上的币面同一个），高光往 --surface-1 提亮、暗部只混一点 --gold；外缘描边仍是 --metal-gold-lo。不新增 token */
+#bdg-m-gold .bm-hi{stop-color:var(--metal-gold-hi)}
+#bdg-m-gold .bm-mid{stop-color:var(--metal-gold)}
+#bdg-m-gold .bm-lo{stop-color:var(--metal-gold-lo)}
+:where(html[data-theme="blue-white"]) #bdg-m-gold .bm-hi{stop-color:color-mix(in srgb,var(--gold-hi) 45%,var(--surface-1))}
+:where(html[data-theme="blue-white"]) #bdg-m-gold .bm-mid{stop-color:var(--gold-hi)}
+:where(html[data-theme="blue-white"]) #bdg-m-gold .bm-lo{stop-color:color-mix(in srgb,var(--gold-hi) 70%,var(--gold))}
 /* R-007 PR A：浅色主题（蓝白）下隐藏布标的线迹字 / 蕾丝 / 描边改用 --muted（--lace 在浅底上读不出"隐"）；不新增 token */
 html[data-theme="blue-white"] .bdg .bdg-tag text{fill:var(--muted)}
 html[data-theme="blue-white"] .bdg .bdg-tag path{stroke:var(--muted)}
 html:not([data-motion=full]) .bdg .bdg-ring{transition:none}
+/* PR B2（棱彩盲测备注：墨白底 40px 银徽章被说成六边形）：墨白下 --silver-lo = --muted，和银面边缘同一个中灰，圆形外轮廓发虚。
+   ≤ 40px（flatFace：金属外形后面紧跟 .bdg-ring-bed）的银外缘描边改用 --metal-silver-hi（亮边），轮廓清楚地读成圆；金六边形仍是深色 --metal-gold-lo 外缘。
+   只改墨白、只改用法；格温 / 蓝白、≥ 41px 不变。 */
+:where(html[data-theme="ink"]) .bdg-metal:has(+ .bdg-ring-bed) > path[fill="url(#bdg-m-silver)"]{stroke:var(--metal-silver-hi)}
 `;
 document.head.append(css);
 
